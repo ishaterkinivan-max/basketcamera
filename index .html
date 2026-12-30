@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Счётчик бросков</title>
+<meta name="claude:search" content="Баскетбольный трекер: камера следит за мячом и кольцом и считает броски, попадания и процент на тренировке.">
+<style>
+:root{color-scheme:light;--bg:#eef1f4;--fg:#14233b;--card:#fff;--ball:#c4500f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101a2c;--fg:#eef1f4;--card:#1b2942;--ball:#ff8a3d}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101a2c;--fg:#eef1f4;--card:#1b2942;--ball:#ff8a3d}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:12px}
+h1{font-size:20px;margin:4px 0 10px}
+.score{display:grid;grid-template-columns:1fr 1fr 1.4fr;background:var(--card);border-radius:12px;padding:10px;text-align:center}
+.score b{display:block;font-size:40px;font-variant-numeric:tabular-nums}
+#pct{color:var(--ball)}
+canvas{width:100%;background:#000;border-radius:8px;margin:10px 0;touch-action:manipulation}
+#hint{font-weight:600;min-height:44px}
+button,label{display:inline-block;font:inherit;padding:10px 14px;margin:0 6px 8px 0;border:1px solid var(--fg);border-radius:8px;background:var(--card);color:var(--fg);cursor:pointer}
+.main{background:var(--ball);border-color:var(--ball);color:var(--bg)}
+input{display:none}
+</style>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#101a2c">
+</head>
+<body>
+<main>
+<h1>Счётчик бросков</h1>
+<div class="score"><div><b id="made">0</b>попал</div><div><b id="all">0</b>бросков</div><div><b id="pct">0%</b>точность</div></div>
+<canvas id="c" width="640" height="360"></canvas>
+<p id="hint">Поставьте телефон неподвижно сбоку или сзади, чтобы было видно кольцо и место над ним. Затем включите камеру.</p>
+<button class="main" id="cam">Включить камеру</button><label>Открыть видео<input type="file" id="file" accept="video/*"></label><button id="setup">Настроить заново</button><br>
+<button id="plus">+ попадание</button><button id="minus">+ промах</button><button id="undo">Отменить</button><button id="reset">Сбросить счёт</button>
+</main>
+<div><button class="main" id="pose">Разбор техники: выкл</button><label>Бросковая рука: <select id="hand"><option value="1">правая</option><option value="0">левая</option></select></label></div>
+<p>🟢 верно 🟣 небольшое отклонение 🔴 неверно</p>
+<div id="tech"></div>
+<button class="main" id="rec">● Начать запись</button><h1>Мои видео</h1><div id="videos"></div>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d',{willReadFrequently:true}),v=document.createElement('video');
+v.muted=true;v.playsInline=true;
+let rim=[],color=null,prev=null,frame=null,shot=null,seen=null,cool=0,shots=[];
+try{shots=JSON.parse(localStorage.getItem('shots'))||[]}catch(e){}
+function show(){const m=shots.filter(Boolean).length,n=shots.length;$('made').textContent=m;$('all').textContent=n;$('pct').textContent=(n?Math.round(m/n*100):0)+'%';try{localStorage.setItem('shots',JSON.stringify(shots))}catch(e){}}
+const say=t=>$('hint').textContent=t;
+function record(hit){shots.push(hit);show();say(hit?'Попадание!':'Мимо');shot=null;cool=performance.now()+1000}
+function setup(){rim=[];color=null;shot=null;seen=null;say('Шаг 1: нажмите на ЛЕВЫЙ край кольца.')}
+function start(){setup();v.play().catch(()=>{})}
+$('cam').onclick=async()=>{try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}},audio:false});start()}catch(e){say('Камера здесь недоступна. Разрешите доступ к камере в настройках телефона, или нажмите «Открыть видео».')}};
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(v.srcObject){v.srcObject.getTracks().forEach(t=>t.stop());v.srcObject=null}v.src=URL.createObjectURL(f);v.loop=false;start()};
+function hsv(r,gr,b){const M=Math.max(r,gr,b),d=M-Math.min(r,gr,b);let h=0;if(d)h=M==r?((gr-b)/d+6)%6:M==gr?(b-r)/d+2:(r-gr)/d+4;return[h*60,M?d/M:0,M/255]}
+function match(d,i){const[h,s,l]=hsv(d[i],d[i+1],d[i+2]),dh=Math.abs(h-color[0]);return Math.min(dh,360-dh)<16&&s>color[1]*.55&&l>color[2]*.45}
+cv.onclick=e=>{if(!frame)return;const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)*cv.width/r.width|0,y=(e.clientY-r.top)*cv.height/r.height|0;
+if(rim.length<2){rim.push({x,y});if(rim.length<2)return say('Шаг 2: нажмите на ПРАВЫЙ край кольца.');
+if(Math.abs(rim[1].x-rim[0].x)<30){rim=[];return say('Кольцо слишком мелкое. Подойдите с телефоном ближе и снова нажмите на ЛЕВЫЙ край.')}
+say('Шаг 3: держите мяч на расстоянии от кольца и нажмите в центр мяча.')}
+else if(!color){const d=g.getImageData(x-4,y-4,9,9).data,c=[0,1,2].map(k=>{const a=[];for(let i=k;i<d.length;i+=4)a.push(d[i]);return a.sort((p,q)=>p-q)[40]});
+color=hsv(...c);say('Готово, бросайте! Жёлтый круг должен быть только на мяче.')}};
+function gate(){const[a,c]=rim,l=Math.min(a.x,c.x),r=Math.max(a.x,c.x);return{l,r,W:r-l,y:(a.y+c.y)/2,mid:(l+r)/2}}
+// Мяч = круглое движущееся пятно нужного цвета и размера (мяч примерно в 2 раза уже кольца)
+function findBall(d,w,t){if(rim.length<2)return null;const{l,r,W,y:ry}=gate(),S=3,cols=w/S|0,rows=cv.height/S|0,on=new Uint8Array(cols*rows);
+for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){const i=(y*S*w+x*S)*4;if(match(d,i))on[y*cols+x]=Math.abs(d[i]-prev[i])+Math.abs(d[i+1]-prev[i+1])+Math.abs(d[i+2]-prev[i+2])>40?2:1}
+const near=seen&&t-seen.t<300?seen:null;let best=null,top=0;
+for(let k=0;k<on.length;k++){if(!on[k])continue;const st=[k];let n=0,m=0,sx=0,sy=0,x0=cols,x1=0,y0=rows,y1=0;m+=on[k]==2;on[k]=0;
+while(st.length){const p=st.pop(),x=p%cols,y=p/cols|0;n++;sx+=x;sy+=y;x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+for(const q of[x>0?p-1:-1,x<cols-1?p+1:-1,p-cols,p+cols])if(on[q]){m+=on[q]==2;on[q]=0;st.push(q)}}
+const bw=(x1-x0+1)*S,bh=(y1-y0+1)*S,cx=sx/n*S,cy=sy/n*S,size=Math.min(bw,bh)/W,
+net=shot&&shot.in&&cx>l-W*.3&&cx<r+W*.3&&cy>ry&&cy<ry+W*1.6;
+if(m<n*.2||size<(net?.2:.3)||size>1||Math.max(bw,bh)>Math.min(bw,bh)*(net?2.5:1.8)||n*S*S<bw*bh*(net?.35:.55))continue;
+const score=n/(near?1+Math.hypot(cx-near.x,cy-near.y)/W:1);
+if(score>top){top=score;best={x:cx,y:cy,d:Math.min(bw,bh)}}}
+if(best)seen={...best,t};return best}
+// Попадание: мяч был выше, вошёл в середину кольца сверху и ПОЯВИЛСЯ под кольцом
+function judge(b,t){if(rim.length<2||t<cool)return;const{l,r,W,y,mid}=gate();
+if(b&&b.y<y-b.d*.5){if(Math.abs(b.x-mid)<W*2.5)shot={x:b.x,y:b.y,d:b.d,t};else shot=null;return}
+if(!shot)return;
+if(!shot.in){if(t-shot.t>600){shot=null;return}
+if(!b||b.y<=y)return;
+const x=shot.x+(b.x-shot.x)*(y-shot.y)/(b.y-shot.y),size=(shot.d+b.d)/2/W;
+if(x<l-W*2||x>r+W*2){shot=null;return}
+// слишком большой или маленький мяч пролетел перед кольцом или за ним
+if(x<l+W*.18||x>r-W*.18||size<.38||size>.78)return record(false);
+shot={in:true,t}}
+if(b&&b.y>y+W*.35&&b.y<y+W*1.6)return record(b.x>l&&b.x<r);
+if(t-shot.t>900){shot=null;say('Не разглядел мяч под кольцом. Отметьте бросок кнопкой.')}}
+let last=-1;
+function loop(t){requestAnimationFrame(loop);if(v.readyState<2||v.currentTime===last)return;last=v.currentTime;
+const h=Math.round(640*v.videoHeight/v.videoWidth);if(cv.height!==h){cv.height=h;prev=null}
+g.drawImage(v,0,0,640,h);frame=g.getImageData(0,0,640,h);
+const clean=frame;let b=null;if(color&&prev&&prev.length===frame.data.length){b=findBall(frame.data,640,t);judge(b,t)}
+prev=frame.data;g.lineWidth=3;
+if(rim.length==2){const{l,r,W,y}=gate();g.strokeStyle='#3df28b';g.beginPath();g.moveTo(l+W*.18,y);g.lineTo(r-W*.18,y);g.stroke();
+g.strokeStyle='#fff9';g.strokeRect(l,y+W*.35,W,W*1.25)}
+body(t);
+if(b){g.strokeStyle='#ffe14d';g.beginPath();g.arc(b.x,b.y,b.d/2,0,7);g.stroke()}
+if(recorder){g.fillStyle='#000a';g.fillRect(0,0,190,30);g.fillStyle='#fff';g.font='18px sans-serif';g.fillText($('made').textContent+' из '+$('all').textContent+' · '+$('pct').textContent,8,21)}}
+$('setup').onclick=setup;
+$('plus').onclick=()=>record(true);
+$('minus').onclick=()=>record(false);
+$('undo').onclick=()=>{shots.pop();show()};
+let sure=0;$('reset').onclick=()=>{if(Date.now()-sure<3000){shots=[];show();say('Счёт сброшен.')}else{sure=Date.now();say('Нажмите «Сбросить счёт» ещё раз для подтверждения.')}};
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+let model=null,poseOn=false,loading=false,rep1=null,last1={};
+// [название, минимум, максимум, допуск для фиолетового]
+const RULES={knee:['Сгиб колен в приседе',100,135,15],set:['Локоть перед броском',70,100,15],ext:['Выпрямление руки',160,180,15],lean:['Наклон корпуса',0,12,8]};
+const grade=(k,x)=>{const[,lo,hi,tol]=RULES[k],d=x<lo?lo-x:x>hi?x-hi:0;return d==0?0:d<=tol?1:2};
+const COL=['#22c55e','#a855f7','#ef4444'],paint=k=>k in last1?COL[grade(k,last1[k])]:'#fff';
+const angle=(a,b,c)=>{let d=Math.abs(Math.atan2(a.y-b.y,a.x-b.x)-Math.atan2(c.y-b.y,c.x-b.x))*180/Math.PI;return d>180?360-d:d};
+$('pose').onclick=async()=>{if(loading)return;
+if(!model){loading=true;say('Загружаю распознавание игрока…');try{const m=await import(CDN+'/vision_bundle.mjs'),files=await m.FilesetResolver.forVisionTasks(CDN+'/wasm');model=await m.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL},runningMode:'VIDEO',numPoses:1});say('Готово. Встаньте боком к камере, чтобы было видно всё тело.')}catch(e){say('Не удалось загрузить распознавание. Проверьте интернет.')}loading=false;if(!model)return}
+poseOn=!poseOn;rep1=null;$('pose').textContent='Разбор техники: '+(poseOn?'вкл':'выкл')};
+function report(){$('tech').innerHTML=Object.keys(RULES).filter(k=>k in last1).map(k=>{const[n,lo,hi]=RULES[k];return `<p style="border-left:8px solid ${paint(k)};padding-left:8px">${n}: <b>${Math.round(last1[k])}°</b> (норма ${lo}–${hi}°)</p>`}).join('')}
+function body(t){if(!poseOn||!model)return;const p=model.detectForVideo(v,t).landmarks[0];if(!p)return;
+const P=p.map(q=>({x:q.x*cv.width,y:q.y*cv.height,s:q.visibility})),o=+$('hand').value,at=i=>P[i+o],sh=at(11),el=at(13),wr=at(15),hip=at(23),kn=at(25),an=at(27);
+const seen=(...a)=>a.every(q=>q.s>.5);
+if(seen(sh,el,wr,hip)){const E=angle(sh,el,wr),lean=Math.atan2(Math.abs(sh.x-hip.x),hip.y-sh.y)*180/Math.PI,K=seen(kn,an)?angle(hip,kn,an):180;
+if(wr.y>sh.y){if(rep1&&rep1.up){if(rep1.knee<160)last1.knee=rep1.knee;else delete last1.knee;if(rep1.set<180)last1.set=rep1.set;else delete last1.set;last1.ext=rep1.ext;last1.lean=rep1.lean;report();rep1=null}
+rep1=rep1||{knee:180,set:180,ext:0,lean:0,up:false};rep1.knee=Math.min(rep1.knee,K)}
+else if(rep1){if(wr.y<P[0].y){rep1.up=true;if(E>rep1.ext){rep1.ext=E;rep1.lean=lean}}else if(!rep1.up)rep1.set=Math.min(rep1.set,E)}}
+const line=(a,b,c)=>{if(!seen(a,b))return;g.strokeStyle=c;g.lineWidth=4;g.beginPath();g.moveTo(a.x,a.y);g.lineTo(b.x,b.y);g.stroke()};
+const arm=['set','ext'].filter(k=>k in last1).sort((a,b)=>grade(b,last1[b])-grade(a,last1[a]))[0];
+line(sh,el,paint(arm));line(el,wr,paint(arm));line(sh,hip,paint('lean'));
+for(const i of[23,24]){line(P[i],P[i+2],paint('knee'));line(P[i+2],P[i+4],paint('knee'))}
+line(P[11],P[12],'#fff');line(P[23],P[24],'#fff')}
+let recorder=null;
+const db=new Promise((ok,no)=>{const q=indexedDB.open('videos',1);q.onupgradeneeded=()=>q.result.createObjectStore('v',{keyPath:'id'});q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)});
+async function store(mode,f){const d=await db;return new Promise((ok,no)=>{const tx=d.transaction('v',mode),q=f(tx.objectStore('v'));tx.oncomplete=()=>ok(q.result);tx.onerror=tx.onabort=()=>no(tx.error)})}
+const el=(tag,text,click)=>{const e=document.createElement(tag);e.textContent=text;if(click)e.onclick=click;return e};
+function save(file){const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click()}
+function card(item){const box=el('div',''),file=new File([item.blob],item.name,{type:item.blob.type}),player=document.createElement('video');
+player.src=URL.createObjectURL(file);player.controls=true;player.playsInline=true;player.style.width='100%';
+box.append(el('p',item.title),player,el('button','Отправить',()=>{if(navigator.canShare&&navigator.canShare({files:[file]}))navigator.share({files:[file]}).catch(()=>{});else save(file)}),el('button','Скачать',()=>save(file)));
+if(item.id)box.append(el('button','Удалить',function(){if(this.textContent=='Точно удалить?')store('readwrite',o=>o.delete(item.id)).then(list);else this.textContent='Точно удалить?'}));return box}
+async function list(){try{const all=await store('readonly',o=>o.getAll());$('videos').replaceChildren(...all.reverse().map(card))}catch(e){}}
+$('rec').onclick=()=>{if(recorder){recorder.stop();return}
+if(v.readyState<2)return say('Сначала включите камеру.');
+if(!window.MediaRecorder||!cv.captureStream)return say('Этот браузер не умеет записывать видео.');
+const type=['video/mp4','video/webm'].find(x=>MediaRecorder.isTypeSupported(x)),parts=[];
+recorder=new MediaRecorder(cv.captureStream(30),type?{mimeType:type}:{});
+recorder.ondataavailable=e=>parts.push(e.data);
+recorder.onstop=async()=>{const blob=new Blob(parts,{type:recorder.mimeType}),id=Date.now();recorder=null;$('rec').textContent='● Начать запись';
+const item={id,blob,name:'trenirovka-'+id+(blob.type.includes('mp4')?'.mp4':'.webm'),title:new Date(id).toLocaleString('ru-RU')};
+try{await store('readwrite',o=>o.put(item));await list();say('Видео сохранено в «Мои видео».')}catch(e){delete item.id;$('videos').prepend(card(item));say('Не хватило места. Скачайте видео сейчас, иначе оно пропадёт.')}};
+recorder.start(1000);$('rec').textContent='■ Остановить и сохранить'};
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+list();
+show();requestAnimationFrame(loop);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
